@@ -1,0 +1,17 @@
+.pio
+.vscode/.browse.c_cpp.db*
+.vscode/c_cpp_properties.json
+.vscode/launch.json
+.vscode/ipch
+
+# gizli bilgiler
+include/wifi_secrets.h
+
+# Android app build ciktilari
+android-app/local.properties
+android-app/.gradle/
+android-app/app/build/
+android-app/build/
+android-app/.idea/
+android-app/*.iml
+android-app/app/*.iml

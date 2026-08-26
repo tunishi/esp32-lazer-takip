@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#05100a">
+
+    <WebView
+        android:id="@+id/webView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/connectRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:orientation="vertical"
+        android:padding="24dp"
+        android:gravity="center">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Lazer Takip Radar"
+            android:textColor="#4dffa0"
+            android:textSize="20sp"
+            android:layout_marginBottom="24dp" />
+
+        <EditText
+            android:id="@+id/ipInput"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="ESP32 IP adresi (orn: 192.168.1.100)"
+            android:textColorHint="#4a9a70"
+            android:textColor="#baffd4"
+            android:inputType="text"
+            android:singleLine="true" />
+
+        <Button
+            android:id="@+id/connectButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Radari Ac" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/changeIpButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="16dp"
+        android:padding="10dp"
+        android:text="IP"
+        android:textColor="#4dffa0"
+        android:textStyle="bold"
+        android:background="#0a1f14"
+        android:visibility="gone" />
+
+</FrameLayout>
