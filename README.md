@@ -10,7 +10,7 @@ Tested on hardware: the ESP32 + HC-SR04 scan-and-lock loop runs on the pan-tilt 
 <!-- TODO: photo of the turret -->
 <!-- TODO: GIF of the radar dashboard during a scan -->
 
-> The PC/camera-driven variant lives in [esp32-lazer-takip-kamera](LINK).
+> The PC/camera-driven variant lives in [esp32-lazer-takip-kamera](https://github.com/tunishi/esp32-lazer-takip-kamera).
 
 ## How it works
 
