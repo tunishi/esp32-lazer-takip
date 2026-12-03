@@ -37,6 +37,7 @@
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <ESP32Servo.h>
+#include <Preferences.h>
 #include "wifi_secrets.h"  // WIFI_SSID / WIFI_PASS burada tanimli, git'e girmez (bkz. wifi_secrets.h.example)
 
 // ---- Pinler ----
@@ -52,14 +53,16 @@ const int SCAN_MAX  = 180;
 const int SCAN_STEP = 2;                    // her adimda kac derece
 const unsigned long SCAN_STEP_MS   = 40;    // adimlar arasi bekleme
 const unsigned long PING_INTERVAL_MS = 60;  // HC-SR04 okuma araligi
-const float LOCK_DISTANCE_CM   = 100.0f;    // bundan yakinsa kilitlen
-const float UNLOCK_DISTANCE_CM = 120.0f;    // bundan uzaklasinca birak (histerezis)
+const float UNLOCK_MARGIN_CM = 20.0f;       // kilit acilirken lockDistance'a eklenen pay (histerezis)
 const float MAX_RANGE_CM = 200.0f;          // radar ekraninda gosterilecek max mesafe
 const int FIXED_TILT = 90;                  // tilt sabit acida durur
 
 Servo panServo;
 Servo tiltServo;
 WebServer server(80);
+Preferences prefs;
+
+float lockDistanceCm = 100.0f;  // artik sabit degil, /config ile degistirilebilir + NVS'de saklanir
 
 enum State { SCANNING, LOCKED };
 State state = SCANNING;
@@ -97,7 +100,14 @@ const char RADAR_HTML[] PROGMEM = R"rawliteral(
     display: flex; flex-direction: column; align-items: center;
     min-height: 100vh; padding: 12px;
   }
-  h1 { font-size: 14px; letter-spacing: 2px; text-transform: uppercase; color: #4dffa0; margin: 6px 0 14px; }
+  h1 { font-size: 14px; letter-spacing: 2px; text-transform: uppercase; color: #4dffa0; margin: 4px 0 2px; }
+  .topbar { width: 100%; max-width: 480px; display: flex; justify-content: space-between;
+            align-items: center; font-size: 11px; color: #4a9a70; margin-bottom: 10px; }
+  .topbar span.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+            background: #ff5b5b; margin-right: 5px; }
+  .topbar span.dot.ok { background: #4dffa0; box-shadow: 0 0 6px #4dffa0; }
+  .gear { cursor: pointer; background: #0a1f14; border: 1px solid #1e4d33; border-radius: 6px;
+          padding: 5px 10px; color: #4dffa0; font-size: 13px; user-select: none; }
   .wrap { position: relative; width: 100%; max-width: 480px; }
   canvas { width: 100%; display: block; }
   #fg { position: absolute; top: 0; left: 0; }
@@ -106,9 +116,28 @@ const char RADAR_HTML[] PROGMEM = R"rawliteral(
   .stat .label { font-size: 10px; color: #4a9a70; letter-spacing: 1px; }
   .stat .value { font-size: 18px; color: #baffd4; margin-top: 2px; }
   .locked .value { color: #ff5b5b; }
+  .spark { width: 100%; max-width: 480px; height: 50px; display: block; margin-top: 10px;
+           background: #0a1f14; border: 1px solid #1e4d33; border-radius: 6px; }
+  .panel { width: 100%; max-width: 480px; background: #0a1f14; border: 1px solid #1e4d33;
+           border-radius: 8px; padding: 16px; margin-top: 12px; display: none; }
+  .panel.open { display: block; }
+  .panel label { font-size: 11px; color: #4a9a70; letter-spacing: 1px; display: block; margin-bottom: 8px; }
+  .panel .row { display: flex; gap: 8px; align-items: center; }
+  .panel input[type=range] { flex: 1; accent-color: #4dffa0; }
+  .panel input[type=number] { width: 64px; background: #05100a; border: 1px solid #1e4d33;
+           color: #baffd4; border-radius: 4px; padding: 6px; font-family: inherit; }
+  .panel button { margin-top: 12px; width: 100%; background: #143d26; border: 1px solid #4dffa0;
+           color: #baffd4; padding: 8px; border-radius: 6px; font-family: inherit; font-size: 13px;
+           cursor: pointer; }
+  .panel button:active { background: #1e4d33; }
+  .panel .saved { font-size: 11px; color: #4dffa0; margin-top: 6px; height: 14px; }
 </style>
 </head>
 <body>
+  <div class="topbar">
+    <span><span class="dot" id="connDot"></span><span id="ipLabel">baglaniyor...</span></span>
+    <span class="gear" id="gearBtn">&#9881; ayarlar</span>
+  </div>
   <h1>Lazer Hedef Takip &mdash; Radar</h1>
   <div class="wrap">
     <canvas id="bg" width="480" height="260"></canvas>
@@ -118,6 +147,17 @@ const char RADAR_HTML[] PROGMEM = R"rawliteral(
     <div class="stat" id="statAngle"><div class="label">ACI</div><div class="value">--</div></div>
     <div class="stat" id="statDist"><div class="label">MESAFE</div><div class="value">--</div></div>
     <div class="stat" id="statMode"><div class="label">DURUM</div><div class="value">--</div></div>
+  </div>
+  <canvas class="spark" id="spark" width="480" height="50"></canvas>
+
+  <div class="panel" id="panel">
+    <label>KILITLENME MESAFESI: <span id="lockVal">--</span> cm</label>
+    <div class="row">
+      <input type="range" id="lockRange" min="10" max="200" step="1">
+      <input type="number" id="lockNum" min="10" max="200" step="1">
+    </div>
+    <button id="saveBtn">KAYDET</button>
+    <div class="saved" id="savedMsg"></div>
   </div>
 
 <script>
@@ -183,20 +223,115 @@ function drawSweep(angleDeg, dist, locked) {
   }
 }
 
+// ---- sparkline: son okumalarin gurultu mu gercek mi oldugunu gormek icin ----
+const spark = document.getElementById('spark');
+const sctx = spark.getContext('2d');
+const SW = spark.width, SH = spark.height;
+const histLen = 80;
+const distHist = new Array(histLen).fill(null);
+
+function pushHist(d) {
+  distHist.shift();
+  distHist.push(d > 0 ? d : null);
+}
+
+function drawSpark(lockDistance) {
+  sctx.clearRect(0,0,SW,SH);
+  const vals = distHist.filter(v => v !== null);
+  const peak = Math.max(maxRange, ...(vals.length ? vals : [maxRange]));
+
+  // esik cizgisi
+  if (lockDistance) {
+    const ly = SH - (lockDistance/peak)*SH;
+    sctx.strokeStyle = 'rgba(255,91,91,0.5)';
+    sctx.setLineDash([4,3]);
+    sctx.beginPath();
+    sctx.moveTo(0, ly); sctx.lineTo(SW, ly);
+    sctx.stroke();
+    sctx.setLineDash([]);
+  }
+
+  sctx.strokeStyle = '#4dffa0';
+  sctx.lineWidth = 1.5;
+  sctx.beginPath();
+  let started = false;
+  distHist.forEach((v, i) => {
+    if (v === null) { started = false; return; }
+    const x = (i/(histLen-1))*SW;
+    const y = SH - Math.min(v/peak, 1)*SH;
+    if (!started) { sctx.moveTo(x,y); started = true; }
+    else sctx.lineTo(x,y);
+  });
+  sctx.stroke();
+}
+
 async function poll() {
   try {
     const r = await fetch('/status', {cache: 'no-store'});
     const s = await r.json();
     maxRange = s.maxRange || maxRange;
     drawSweep(s.angle, s.dist, s.locked);
+    pushHist(s.dist);
+    drawSpark(s.lockDistance);
     document.querySelector('#statAngle .value').textContent = s.angle + '°';
     document.querySelector('#statDist .value').textContent = s.dist > 0 ? s.dist.toFixed(0)+' cm' : '--';
     const modeEl = document.getElementById('statMode');
     modeEl.querySelector('.value').textContent = s.locked ? 'KILITLI' : 'TARANIYOR';
     modeEl.classList.toggle('locked', s.locked);
-  } catch (e) { /* baglanti gecici koparsa sessizce gec */ }
+    document.getElementById('connDot').classList.add('ok');
+    if (!panelDirty) {
+      lockRange.value = s.lockDistance;
+      lockNum.value = s.lockDistance;
+      lockVal.textContent = s.lockDistance.toFixed(0);
+    }
+  } catch (e) {
+    document.getElementById('connDot').classList.remove('ok');
+  }
   setTimeout(poll, 150);
 }
+
+// ---- ust bilgi cubugu: IP / mDNS / sinyal ----
+async function loadInfo() {
+  try {
+    const r = await fetch('/info', {cache: 'no-store'});
+    const s = await r.json();
+    document.getElementById('ipLabel').textContent = s.ip + '  (' + s.rssi + ' dBm)';
+  } catch (e) {
+    document.getElementById('ipLabel').textContent = 'baglanti yok';
+  }
+}
+loadInfo();
+setInterval(loadInfo, 5000);
+
+// ---- ayarlar paneli ----
+const panelEl = document.getElementById('panel');
+const gearBtn = document.getElementById('gearBtn');
+const lockRange = document.getElementById('lockRange');
+const lockNum = document.getElementById('lockNum');
+const lockVal = document.getElementById('lockVal');
+const saveBtn = document.getElementById('saveBtn');
+const savedMsg = document.getElementById('savedMsg');
+let panelDirty = false;
+
+gearBtn.addEventListener('click', () => panelEl.classList.toggle('open'));
+lockRange.addEventListener('input', () => { panelDirty = true; lockNum.value = lockRange.value; lockVal.textContent = lockRange.value; });
+lockNum.addEventListener('input', () => { panelDirty = true; lockRange.value = lockNum.value; lockVal.textContent = lockNum.value; });
+
+saveBtn.addEventListener('click', async () => {
+  try {
+    await fetch('/config', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: 'lockDistance=' + encodeURIComponent(lockNum.value)
+    });
+    savedMsg.textContent = 'Kaydedildi.';
+    panelDirty = false;
+    setTimeout(() => savedMsg.textContent = '', 2000);
+  } catch (e) {
+    savedMsg.textContent = 'Kaydedilemedi, baglantiyi kontrol et.';
+  }
+});
+
 poll();
 </script>
 </body>
@@ -212,7 +347,36 @@ void handleStatus() {
   json += "\"angle\":" + String(scanAngle) + ",";
   json += "\"dist\":" + String(lastDistance, 1) + ",";
   json += "\"locked\":" + String(state == LOCKED ? "true" : "false") + ",";
+  json += "\"maxRange\":" + String(MAX_RANGE_CM, 0) + ",";
+  json += "\"lockDistance\":" + String(lockDistanceCm, 1);
+  json += "}";
+  server.send(200, "application/json", json);
+}
+
+void handleConfigGet() {
+  String json = "{";
+  json += "\"lockDistance\":" + String(lockDistanceCm, 1) + ",";
   json += "\"maxRange\":" + String(MAX_RANGE_CM, 0);
+  json += "}";
+  server.send(200, "application/json", json);
+}
+
+void handleConfigPost() {
+  if (server.hasArg("lockDistance")) {
+    float v = server.arg("lockDistance").toFloat();
+    if (v >= 10.0f && v <= MAX_RANGE_CM) {
+      lockDistanceCm = v;
+      prefs.putFloat("lockDist", lockDistanceCm);
+    }
+  }
+  handleConfigGet();
+}
+
+void handleInfo() {
+  String json = "{";
+  json += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
+  json += "\"mdns\":\"esp32-turret.local\",";
+  json += "\"rssi\":" + String(WiFi.RSSI());
   json += "}";
   server.send(200, "application/json", json);
 }
@@ -220,22 +384,20 @@ void handleStatus() {
 void setup() {
   Serial.begin(115200);
 
+  prefs.begin("turret", false);
+  lockDistanceCm = prefs.getFloat("lockDist", 100.0f);
+
   pinMode(LASER_PIN, OUTPUT);
   digitalWrite(LASER_PIN, LOW);
   pinMode(TRIG_PIN, OUTPUT);
   digitalWrite(TRIG_PIN, LOW);
   pinMode(ECHO_PIN, INPUT);
 
-  ESP32PWM::allocateTimer(0);
-  ESP32PWM::allocateTimer(1);
-  panServo.setPeriodHertz(50);
-  tiltServo.setPeriodHertz(50);
-  panServo.attach(PAN_PIN, 500, 2400);
-  tiltServo.attach(TILT_PIN, 500, 2400);
-  tiltServo.write(FIXED_TILT);
-  panServo.write(scanAngle);
-
+  // Zayif pil kaynaginda ani akim sicramasini azaltmak icin:
+  // once WiFi'yi baglan (servo/PWM daha aktif olmadan), sonra servolari baslat.
+  // Boylece WiFi baglanti darbesi + servo hareket akimi ayni ana denk gelmiyor.
   WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_POWER_11dBm);  // varsayilan ~20dBm yerine dusuk guc: pik akimi azaltir
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   Serial.print("WiFi baglaniyor");
   unsigned long wifiStart = millis();
@@ -254,8 +416,22 @@ void setup() {
     Serial.println("WiFi baglanamadi. SSID/sifreyi kontrol et. (Tarama+kilit yine calisir, radar sayfasi olmaz.)");
   }
 
+  delay(200);  // WiFi baglanti darbesi otursun, sonra servo/PWM baslat
+
+  ESP32PWM::allocateTimer(0);
+  ESP32PWM::allocateTimer(1);
+  panServo.setPeriodHertz(50);
+  tiltServo.setPeriodHertz(50);
+  panServo.attach(PAN_PIN, 500, 2400);
+  tiltServo.attach(TILT_PIN, 500, 2400);
+  tiltServo.write(FIXED_TILT);
+  panServo.write(scanAngle);
+
   server.on("/", handleRoot);
   server.on("/status", handleStatus);
+  server.on("/config", HTTP_GET, handleConfigGet);
+  server.on("/config", HTTP_POST, handleConfigPost);
+  server.on("/info", handleInfo);
   server.begin();
   Serial.println("Web sunucu basladi.");
 }
@@ -269,12 +445,12 @@ void loop() {
     if (d > 0) lastDistance = d;
 
     if (state == SCANNING) {
-      if (d > 0 && d < LOCK_DISTANCE_CM) {
+      if (d > 0 && d < lockDistanceCm) {
         state = LOCKED;
         digitalWrite(LASER_PIN, HIGH);
       }
     } else {  // LOCKED
-      if (d <= 0 || d > UNLOCK_DISTANCE_CM) {
+      if (d <= 0 || d > lockDistanceCm + UNLOCK_MARGIN_CM) {
         state = SCANNING;
         digitalWrite(LASER_PIN, LOW);
       }
